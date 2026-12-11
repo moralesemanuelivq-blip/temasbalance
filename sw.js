@@ -1,7 +1,7 @@
 // temasbalance — service worker: guarda la app en el teléfono para que abra sin internet.
 // Cuando cambies index.html, sube el número de VERSION para que los teléfonos descarguen la nueva.
-const VERSION = 'tb-v1';
-const SHELL = ['./', './index.html', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'];
+const VERSION = 'tb-v2';
+const SHELL = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
