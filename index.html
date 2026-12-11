@@ -376,7 +376,7 @@ const lsSet = (k,v) => { try { localStorage.setItem(k, JSON.stringify(v)); } cat
 const LS = 'saldo.v1';
 let S = {tx:[],prefs:{model:'equilibrio',custom:{nec:50,gus:20,aho:15,inv:15,emr:0,deu:0,edu:0,don:0},learn:{},goals:[]}};
 { const j = lsGet(LS,null); if (j && Array.isArray(j.tx)) S = {tx:j.tx, prefs:{...S.prefs,...j.prefs}}; }
-let AI = {engine:'auto',key:'',model:'gemini-2.5-flash', ...lsGet('tb.ai',{})};
+let AI = {engine:'auto',key:'',model:'gemini-flash-latest', ...lsGet('tb.ai',{})};
 hide = !!lsGet('tb.hide',false);
 const persist = () => lsSet(LS,S);
 let cur = (()=>{const d=new Date();return {y:d.getFullYear(),m:d.getMonth()}})();
@@ -573,29 +573,70 @@ const engName = e => e==='gemini' ? 'Gemini' : 'Claude';
 async function gemini(prompt, blob, signal){
   const parts = [{text:prompt}];
   if (blob){ const b64 = await new Promise((ok,ko)=>{const r=new FileReader();r.onload=()=>ok(String(r.result).split(',')[1]);r.onerror=ko;r.readAsDataURL(blob)}); parts.push({inline_data:{mime_type:'image/jpeg',data:b64}}); }
-  let res;
-  try {
-    res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(AI.model.trim()||'gemini-2.5-flash')}:generateContent`, {
-      method:'POST', signal, headers:{'Content-Type':'application/json','x-goog-api-key':AI.key.trim()},
-      body: JSON.stringify({contents:[{parts}], generationConfig:{responseMimeType:'application/json',temperature:0}})
-    });
-  } catch(e){ if (e.name==='AbortError') throw e; throw {code:'blocked'}; }
-  if (!res.ok){ throw {code: res.status===400||res.status===403 ? 'badkey' : res.status===429 ? 'rate_limited' : 'http', status:res.status}; }
+  const body = JSON.stringify({contents:[{parts}], generationConfig:{responseMimeType:'application/json',temperature:0}});
+  let model = AI.model.trim() || GEM_DEFAULT;
+  let res = await gemFetch(`models/${encodeURIComponent(model)}:generateContent`, {method:'POST', body, signal});
+  if (res.status===404){
+    // El modelo no existe para esta clave: busca uno disponible y reintenta
+    const alt = await pickModel(signal);
+    if (alt && alt!==model){ model = alt; res = await gemFetch(`models/${encodeURIComponent(model)}:generateContent`, {method:'POST', body, signal}); }
+  }
+  if (!res.ok) throw await gemErr(res);
+  if (model!==AI.model){ AI.model = model; lsSet('tb.ai',AI); const gm = $('#gmodel'); if (gm && document.activeElement!==gm) gm.value = model; }
   const j = await res.json();
+  if (j.promptFeedback?.blockReason) throw {code:'http', msg:'Gemini bloqueó la solicitud ('+j.promptFeedback.blockReason+').'};
   return (j.candidates?.[0]?.content?.parts||[]).map(p=>p.text||'').join('');
+}
+const GEM_DEFAULT = 'gemini-flash-latest';
+const gemKey = () => AI.key.replace(/\s+/g,'').replace(/^["'“”]+|["'“”]+$/g,'');
+async function gemFetch(path, opt){
+  try {
+    return await fetch('https://generativelanguage.googleapis.com/v1beta/'+path, {...opt, headers:{'Content-Type':'application/json','x-goog-api-key':gemKey()}});
+  } catch(e){ if (e.name==='AbortError') throw e; throw {code:'blocked'}; }
+}
+async function gemErr(res){
+  let msg = '', st = '';
+  try { const j = await res.json(); msg = j.error?.message||''; st = j.error?.status||''; } catch(_){}
+  const s = res.status, low = (msg+' '+st).toLowerCase();
+  const code = s===429 ? 'rate_limited'
+    : /api key not valid|api_key_invalid|invalid api key|unauthenticated|expected oauth/.test(low) || s===401 ? 'badkey'
+    : /has not been used|is disabled|service_disabled|not enabled/.test(low) ? 'disabled'
+    : s===403 ? 'forbidden' : s===404 ? 'nomodel' : s===400 ? 'badreq' : 'http';
+  return {code, status:s, msg:String(msg).slice(0,220)};
+}
+async function pickModel(signal){
+  try {
+    const r = await gemFetch('models?pageSize=200', {method:'GET', signal});
+    if (!r.ok) return null;
+    const list = ((await r.json()).models||[])
+      .filter(m=>(m.supportedGenerationMethods||[]).includes('generateContent'))
+      .map(m=>String(m.name||'').replace(/^models\//,''))
+      .filter(n=>/flash/.test(n) && !/image|tts|audio|live|embed|thinking|exp/.test(n));
+    const score = n => (/latest/.test(n)?1000:0) + parseFloat((n.match(/(\d+(?:\.\d+)?)/)||[0,0])[1])*10 - (/lite/.test(n)?5:0) - (/preview/.test(n)?3:0);
+    return list.sort((a,b)=>score(b)-score(a))[0] || null;
+  } catch(e){ if (e?.name==='AbortError') throw e; return null; }
 }
 async function askAI(engine, prompt, blob, signal){
   let text;
   if (engine==='gemini') text = await gemini(prompt, blob, signal);
   else { const s = await getSample(); const r = await s(prompt, {signal, modelTier: blob?'default':'quick', ...(blob?{images:[blob]}:{})}); text = r.text; }
   const m = String(text||'').match(/\{[\s\S]*\}/);
-  return m ? JSON.parse(m[0]) : null;
+  if (!m) return null;
+  try { return JSON.parse(m[0]); } catch(_){ throw {code:'parse', msg:String(text).slice(0,120)}; }
 }
-const aiError = (e, eng) => e?.code==='blocked' ? (inClaude ? 'No se pudo conectar con Gemini. Dentro de claude.ai el navegador bloquea servicios externos: Gemini funciona cuando instalas temasbalance como app propia. Aquí usa Claude o modo Automático.' : 'No se pudo conectar con Gemini. Revisa tu conexión a internet e intenta de nuevo.')
-  : e?.code==='badkey' ? 'Gemini rechazó la clave o el modelo. Revisa tu clave de API en Ajustes.'
-  : e?.code==='rate_limited' ? `${engName(eng)} pidió una pausa: demasiadas consultas seguidas. Espera un minuto.`
+const aiError = (e, eng) => {
+  const g = e?.msg ? ` Mensaje de Google: “${e.msg}”` : '';
+  return e?.code==='blocked' ? (inClaude ? 'No se pudo conectar con Gemini. Dentro de claude.ai el navegador bloquea servicios externos: Gemini funciona cuando instalas temasbalance como app propia. Aquí usa Claude o modo Automático.' : 'No se pudo conectar con Gemini. Revisa tu conexión a internet e intenta de nuevo.')
+  : e?.code==='badkey' ? 'Google no aceptó la clave. Copia de nuevo la clave con el botón “Copiar clave” de AI Studio y pégala completa.'+g
+  : e?.code==='disabled' ? 'La API de Gemini no está activada en el proyecto de esa clave. Crea la clave desde aistudio.google.com/apikey eligiendo “Crear proyecto nuevo”.'+g
+  : e?.code==='forbidden' ? 'Google negó el permiso para esa clave (puede tener restricciones o la cuenta no tiene acceso a Gemini en tu región).'+g
+  : e?.code==='nomodel' ? 'No se encontró un modelo de Gemini disponible para tu clave. Borra el campo Modelo para que la app elija uno.'+g
+  : e?.code==='badreq' ? 'Gemini rechazó la solicitud.'+g
+  : e?.code==='parse' ? `${engName(eng)} respondió en un formato inesperado. Intenta de nuevo.`
+  : e?.code==='rate_limited' ? `${engName(eng)} pidió una pausa: demasiadas consultas seguidas o se acabó la cuota gratuita del día. Espera un poco.`+g
   : e?.code==='not_granted' ? 'No se dio permiso para usar la IA.'
-  : `${engName(eng)} no pudo responder. Intenta de nuevo.`;
+  : `${engName(eng)} no pudo responder${e?.status?' (error '+e.status+')':''}. Intenta de nuevo.`+g;
+};
 
 /* Clasificación: aprendido > palabra clave > IA */
 function quickCat(type, note){
