@@ -127,6 +127,11 @@ h3{font-size:17px;margin:0}
 .set p{margin:4px 0 10px;color:var(--mute);font-size:14px}
 .set a{color:var(--acc)}
 .status{font-size:14px;margin-top:10px}
+.steps{margin-top:12px;font-size:14px;color:var(--mute)}
+.steps summary{min-height:44px;display:flex;align-items:center;color:var(--acc);font-weight:500;cursor:pointer}
+.steps ol{margin:4px 0 0;padding-left:20px;display:grid;gap:8px}
+.steps b{color:var(--ink);font-weight:600}
+.steps code{font:600 13px ui-monospace,Menlo,monospace;color:var(--ink)}
 /* nav */
 nav{position:fixed;left:0;right:0;bottom:0;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);border-top:1px solid var(--line);display:flex;justify-content:center;padding-bottom:env(safe-area-inset-bottom);z-index:4}
 nav div{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));width:100%;max-width:560px}
@@ -266,6 +271,33 @@ nav button[aria-current=page]{color:var(--ink)}
       <div class="status" id="aiStatus"></div>
     </div>
 
+    <h2 id="apH">Apple Pay</h2>
+    <div class="set" id="apSet">
+      <h3>Tus pagos con Apple Pay se anotan solos</h3>
+      <p>Cada vez que pagas con tu iPhone, un Atajo le pasa a temasbalance el monto y el comercio, y el gasto aparece aquí con su categoría. Solo se envían esos dos datos.</p>
+      <div id="apOff"><button class="btn" id="apOn" style="margin-top:4px">Activar</button></div>
+      <div id="apWrap" hidden>
+        <label class="fld"><span>Tu código personal (no lo compartas)</span><input id="apCode" readonly spellcheck="false"></label>
+        <button class="btn ghost" id="apCopyCode">Copiar código</button>
+        <button class="btn ghost" id="apCopyUrl" style="margin-top:8px">Copiar dirección</button>
+        <details class="steps">
+          <summary>Cómo crear el Atajo (una sola vez)</summary>
+          <ol>
+            <li>Abre la app <b>Atajos</b> → pestaña <b>Automatización</b> → <b>+</b> o <b>Nueva automatización</b>.</li>
+            <li>Elige <b>Transacción</b>. Marca tus tarjetas, elige <b>Ejecutar inmediatamente</b> y toca <b>Siguiente</b>.</li>
+            <li>Toca <b>Nuevo atajo en blanco</b> y agrega la acción <b>Obtener contenido de URL</b>.</li>
+            <li>En la URL pega la <b>dirección</b> (botón “Copiar dirección”).</li>
+            <li>Toca la flecha <b>›</b> de la acción: <b>Método</b> = POST, <b>Cuerpo de la solicitud</b> = JSON.</li>
+            <li>Agrega tres campos de tipo <b>Texto</b>:<br><code>codigo</code> → pega tu código<br><code>monto</code> → variable <b>Entrada del atajo</b>, y en ella elige <b>Importe</b><br><code>comercio</code> → <b>Entrada del atajo</b>, y elige <b>Comercio</b></li>
+            <li>Toca <b>Listo</b>. Paga algo con Apple Pay y abre temasbalance: el gasto ya estará ahí.</li>
+          </ol>
+        </details>
+        <button class="btn ghost" id="apPull" style="margin-top:8px">Revisar pagos ahora</button>
+        <button class="link" id="apOffBtn" style="margin-top:10px;color:var(--neg)">Desactivar Apple Pay</button>
+      </div>
+      <div class="status" id="apStatus"></div>
+    </div>
+
     <h2>Tus datos</h2>
     <div class="set">
       <h3>Exportar movimientos</h3>
@@ -381,6 +413,7 @@ let AI = {engine:'auto',key:'',model:'gemini-flash-latest', ...lsGet('tb.ai',{})
 // Al estrenar la IA incluida, quien tenía "Gemini" elegido pasa a "Incluida" (una sola vez)
 if (!lsGet('tb.mig1',false)){ if (AI.engine==='gemini') AI.engine='auto'; lsSet('tb.ai',AI); lsSet('tb.mig1',true); }
 hide = !!lsGet('tb.hide',false);
+let AP = {code:'', ...lsGet('tb.ap',{})};   // Apple Pay: código personal del buzón
 const persist = () => lsSet(LS,S);
 let cur = (()=>{const d=new Date();return {y:d.getFullYear(),m:d.getMonth()}})();
 let view = 'home', filt = 'all', range = 6, selYm = null, lastCur = '', db = null, uidUser = null;
@@ -395,7 +428,7 @@ const sortTx = a => [...a].sort((x,y)=>y.date.localeCompare(x.date)||(y.ts||0)-(
 /* ================= Render ================= */
 function txRow(t){
   const inc = t.type==='inc';
-  const extra = [t.cat, dLabel(t.date), t.ticket?'ticket':'', t.rec?'fijo':''].filter(Boolean).join(' · ');
+  const extra = [t.cat, dLabel(t.date), t.ticket?'ticket':'', t.ap?'Apple Pay':'', t.rec?'fijo':''].filter(Boolean).join(' · ');
   return `<button class="tx" data-edit="${esc(t.id)}"><span class="av" style="${inc?'color:var(--pos)':''}">${esc((t.cat||'?')[0])}</span>
   <span class="m"><span class="t" style="display:block">${esc(t.note||t.cat)}</span><span class="d">${esc(extra)}</span></span>
   <span class="a ${inc?'pos':''}">${inc?'+':'−'}${esc(money(t.amount))}</span></button>`;
@@ -508,6 +541,9 @@ function renderSet(){
     : AI.engine==='gemini' ? 'Usa tu propia clave de Gemini en lugar de la IA incluida.'
     : AI.engine==='claude' ? 'Usa Claude, disponible al abrir la app dentro de claude.ai.'
     : 'Sin IA: las categorías se ponen con palabras clave y lo que la app aprende de ti, y los tickets se capturan a mano.';
+  const apOk = !inClaude && !!PROXY_URL;
+  $('#apH').hidden = $('#apSet').hidden = !apOk;
+  $('#apOff').hidden = !!AP.code; $('#apWrap').hidden = !AP.code; $('#apCode').value = AP.code;
   if (document.activeElement!==$('#gkey')) $('#gkey').value = AI.key;
   if (document.activeElement!==$('#gmodel')) $('#gmodel').value = AI.model;
   const n = Object.keys(S.prefs.learn||{}).length;
@@ -913,6 +949,65 @@ $('#csv').addEventListener('click', async ()=>{
 });
 $('#forget').addEventListener('click', ()=>{ const old = S.prefs.learn; S.prefs.learn = {}; savePrefs(true); render(); toast('Se olvidaron las categorías aprendidas', ()=>{ S.prefs.learn = old; savePrefs(true); render(); }); });
 
+/* ================= Apple Pay (Atajo de iPhone → buzón del servidor → app) ================= */
+const apUrl = () => PROXY_URL.replace(/\/$/,'')+'/buzon/nuevo';
+const apMsg = (t, ok) => { const s = $('#apStatus'); s.textContent = t; s.className = 'status '+(ok===true?'pos':ok===false?'neg':''); };
+async function apCall(path, body){
+  const ctl = new AbortController(); const tm = setTimeout(()=>ctl.abort(), 15000);
+  try {
+    const r = await fetch(PROXY_URL.replace(/\/$/,'')+path, {method:'POST', signal:ctl.signal, headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+    const j = await r.json().catch(()=>({}));
+    if (!r.ok) throw {msg: j.message || 'Error '+r.status};
+    return j.data;
+  } catch(e){ throw e?.msg ? e : {msg:'No se pudo conectar con el servidor.'}; }
+  finally { clearTimeout(tm); }
+}
+let apBusy = false, apLast = 0;
+async function apPull(manual){
+  if (!AP.code || inClaude || !PROXY_URL || apBusy) return;
+  if (!manual && Date.now()-apLast < 20000) return;
+  apBusy = true; apLast = Date.now();
+  if (manual) apMsg('Revisando…');
+  try {
+    const {pagos=[]} = await apCall('/buzon/leer', {codigo:AP.code});
+    const have = new Set(S.tx.map(t=>t.id));
+    const nuevos = [];
+    for (const p of pagos){
+      if (have.has(p.id) || !(p.monto>0)) continue;
+      const d = new Date(p.ts||Date.now());
+      const note = p.comercio || 'Pago con Apple Pay';
+      const q = p.comercio ? quickCat('exp', p.comercio) : null;
+      const tx = {id:p.id, type:'exp', amount:p.monto, note, cat:q?.cat||'Otro', date:d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate()), ts:p.ts||Date.now(), ap:true};
+      if (p.tarjeta) tx.card = p.tarjeta;
+      tx.bucket = catBucket(tx.cat);
+      putTx(tx); nuevos.push(tx);
+    }
+    if (pagos.length) apCall('/buzon/confirmar', {codigo:AP.code, ids:pagos.map(p=>p.id)}).catch(e=>console.warn(e));
+    if (nuevos.length){
+      const ids = nuevos.map(t=>t.id);
+      toast(nuevos.length===1 ? `Apple Pay: ${nuevos[0].note} ${money(nuevos[0].amount)}` : `Apple Pay: ${nuevos.length} gastos anotados`, ()=>ids.forEach(delTx));
+      // Los que no tienen palabra clave se clasifican con IA, uno por uno
+      for (const t of nuevos.filter(t=>t.cat==='Otro' && t.note!=='Pago con Apple Pay').slice(0,10)){
+        try { const r = await aiCat('exp', t.note); const cur2 = S.tx.find(x=>x.id===t.id);
+          if (r && cur2 && cur2.cat==='Otro'){ putTx({...cur2, cat:r.cat, bucket:catBucket(r.cat)}); } } catch(e){ console.warn(e); }
+      }
+    }
+    if (manual) apMsg(nuevos.length ? `Se agregaron ${nuevos.length} pago${nuevos.length>1?'s':''}.` : 'No hay pagos nuevos.', true);
+  } catch(e){ if (manual) apMsg(e.msg||'No se pudo revisar.', false); else console.warn(e); }
+  finally { apBusy = false; }
+}
+$('#apOn').addEventListener('click', ()=>{
+  const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789', r = crypto.getRandomValues(new Uint8Array(24));
+  AP.code = [...r].map(x=>abc[x%abc.length]).join(''); lsSet('tb.ap',AP); renderSet();
+  apMsg('Listo. Ahora crea el Atajo con los pasos de abajo.', true); $('.steps').open = true;
+});
+const apCopy = async (text, what) => { try { await navigator.clipboard.writeText(text); apMsg(what+' copiado.', true); } catch(e){ apMsg('Tu navegador no permitió copiar. Mantén presionado el texto para copiarlo.', false); } };
+$('#apCopyCode').addEventListener('click', ()=>apCopy(AP.code, 'Código'));
+$('#apCopyUrl').addEventListener('click', ()=>apCopy(apUrl(), 'Dirección'));
+$('#apPull').addEventListener('click', ()=>apPull(true));
+$('#apOffBtn').addEventListener('click', ()=>{ AP.code=''; lsSet('tb.ap',AP); renderSet(); apMsg('Apple Pay desactivado. Borra también la automatización en Atajos.'); });
+document.addEventListener('visibilitychange', ()=>{ if (document.visibilityState==='visible') apPull(false); });
+
 /* ================= Respaldo ================= */
 const backup = () => JSON.stringify({app:'temasbalance', v:1, fecha:today(), tx:S.tx.map(({synced,...t})=>t), prefs:S.prefs});
 const bkMsg = (t, ok) => { const s = $('#bkStatus'); s.textContent = t; s.className = 'status '+(ok?'pos':'neg'); };
@@ -956,6 +1051,7 @@ addEventListener('appinstalled', ()=>{ $('#install').hidden = true; });
 
 render();
 connect();
+apPull(false);
 // Accesos directos del ícono (mantener presionado en Android)
 { const a = new URLSearchParams(location.search).get('accion');
   if (a==='gasto' || a==='ingreso'){ openEntry(a==='gasto'?'exp':'inc'); try { history.replaceState(null,'',location.pathname); } catch(e){} } }
