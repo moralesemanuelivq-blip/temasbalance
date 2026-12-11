@@ -254,14 +254,15 @@ nav button[aria-current=page]{color:var(--ink)}
       <h3>Motor para tickets y categorías</h3>
       <p>La IA solo recibe la foto del ticket o el concepto que escribes, y devuelve el dato listo: total, comercio o categoría.</p>
       <div class="seg" role="group" aria-label="Motor de IA" id="engine">
-        <button data-e="auto">Automático</button><button data-e="claude">Claude</button><button data-e="gemini">Gemini</button><button data-e="off">Apagada</button>
+        <button data-e="auto">Incluida</button><button data-e="claude">Claude</button><button data-e="gemini">Mi clave</button><button data-e="off">Apagada</button>
       </div>
+      <p id="engInfo"></p>
       <div id="gem">
         <label class="fld"><span>Clave de API de Gemini</span><input id="gkey" type="password" autocomplete="off" placeholder="Pega tu clave aquí" spellcheck="false"></label>
-        <label class="fld"><span>Modelo</span><input id="gmodel" autocomplete="off" spellcheck="false"></label>
+        <label class="fld"><span>Modelo</span><input id="gmodel" autocomplete="off" spellcheck="false" placeholder="Déjalo vacío para elegir automáticamente"></label>
         <p>Crea tu clave gratis en <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> (aistudio.google.com/apikey). Se guarda solo en este dispositivo, nunca en la nube.</p>
-        <button class="btn ghost" id="gtest" style="margin-top:4px">Probar conexión</button>
       </div>
+      <button class="btn ghost" id="gtest" style="margin-top:4px">Probar IA</button>
       <div class="status" id="aiStatus"></div>
     </div>
 
@@ -377,6 +378,8 @@ const LS = 'saldo.v1';
 let S = {tx:[],prefs:{model:'equilibrio',custom:{nec:50,gus:20,aho:15,inv:15,emr:0,deu:0,edu:0,don:0},learn:{},goals:[]}};
 { const j = lsGet(LS,null); if (j && Array.isArray(j.tx)) S = {tx:j.tx, prefs:{...S.prefs,...j.prefs}}; }
 let AI = {engine:'auto',key:'',model:'gemini-flash-latest', ...lsGet('tb.ai',{})};
+// Al estrenar la IA incluida, quien tenía "Gemini" elegido pasa a "Incluida" (una sola vez)
+if (!lsGet('tb.mig1',false)){ if (AI.engine==='gemini') AI.engine='auto'; lsSet('tb.ai',AI); lsSet('tb.mig1',true); }
 hide = !!lsGet('tb.hide',false);
 const persist = () => lsSet(LS,S);
 let cur = (()=>{const d=new Date();return {y:d.getFullYear(),m:d.getMonth()}})();
@@ -499,7 +502,12 @@ function renderSet(){
   }).join('');
   document.querySelectorAll('#engine button').forEach(b=>{ b.setAttribute('aria-pressed', b.dataset.e===AI.engine); if (b.dataset.e==='claude') b.hidden = !inClaude; });
   $('#bkDown').hidden = inClaude;
-  $('#gem').hidden = AI.engine==='claude' || AI.engine==='off';
+  $('#gem').hidden = AI.engine!=='gemini';
+  $('#gtest').hidden = AI.engine==='off' || (AI.engine==='claude');
+  $('#engInfo').textContent = AI.engine==='auto' ? (inClaude ? 'Dentro de Claude se usa Claude. En la app instalada se usa la IA incluida de temasbalance, sin configurar nada.' : PROXY_URL ? 'La IA ya viene incluida en temasbalance. No necesitas cuenta ni clave.' : 'La IA incluida todavía no está configurada en esta versión. Usa “Mi clave” mientras tanto.')
+    : AI.engine==='gemini' ? 'Usa tu propia clave de Gemini en lugar de la IA incluida.'
+    : AI.engine==='claude' ? 'Usa Claude, disponible al abrir la app dentro de claude.ai.'
+    : 'Sin IA: las categorías se ponen con palabras clave y lo que la app aprende de ti, y los tickets se capturan a mano.';
   if (document.activeElement!==$('#gkey')) $('#gkey').value = AI.key;
   if (document.activeElement!==$('#gmodel')) $('#gmodel').value = AI.model;
   const n = Object.keys(S.prefs.learn||{}).length;
@@ -554,7 +562,9 @@ async function connect(){
   } catch(e) { console.warn(e); }
 }
 
-/* ================= IA: Claude (dentro de claude.ai) o Gemini (clave del usuario) ================= */
+/* ================= IA: servidor incluido (Cloudflare), Claude (dentro de claude.ai) o Gemini con clave propia ================= */
+// Dirección del servidor de IA de temasbalance (Cloudflare Worker). Se llena después de publicarlo.
+const PROXY_URL = 'https://temasbalance-ia.moralesemanuelivq.workers.dev';
 const inClaude = !!window.claude?.use;
 if (!inClaude && AI.engine==='claude') AI.engine = 'auto';
 let sampleP = null;
@@ -563,13 +573,29 @@ async function engineFor(needImage){
   if (AI.engine==='off') return null;
   const gem = AI.key.trim() ? 'gemini' : null;
   if (AI.engine==='gemini') return gem;
+  if (!inClaude && AI.engine==='auto') return PROXY_URL ? 'servidor' : gem;
   const s = await getSample();
   let ok = !!s;
   if (ok && needImage){ try { ok = !!(await s.limits())?.images; } catch(_){ ok = false; } }
   if (AI.engine==='claude') return ok ? 'claude' : null;
-  return gem || (ok ? 'claude' : null);
+  return ok ? 'claude' : gem;
 }
-const engName = e => e==='gemini' ? 'Gemini' : 'Claude';
+const engName = e => e==='claude' ? 'Claude' : 'Gemini';
+const toB64 = blob => new Promise((ok,ko)=>{const r=new FileReader();r.onload=()=>ok(String(r.result).split(',')[1]);r.onerror=ko;r.readAsDataURL(blob)});
+async function proxy(task, extra, blob, signal){
+  const body = {task, ...extra};
+  if (blob) body.imagen = await toB64(blob);
+  let res;
+  const ctl = new AbortController(); let timedOut = false;
+  const tm = setTimeout(()=>{ timedOut = true; ctl.abort(); }, blob ? 45000 : 25000);
+  signal?.addEventListener('abort', ()=>ctl.abort());
+  try { res = await fetch(PROXY_URL.replace(/\/$/,'')+'/ia', {method:'POST', signal:ctl.signal, headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)}); }
+  catch(e){ if (timedOut) throw {code:'server', msg:'La IA tardó demasiado en responder. Intenta de nuevo.'}; if (e.name==='AbortError') throw e; throw {code:'blocked'}; }
+  finally { clearTimeout(tm); }
+  let j = null; try { j = await res.json(); } catch(_){}
+  if (!res.ok || !j?.ok) throw {code: j?.error==='limite' ? 'limite' : j?.error==='cuota' ? 'rate_limited' : 'server', status:res.status, msg: String(j?.message||'').slice(0,220)};
+  return j.data;
+}
 async function gemini(prompt, blob, signal){
   const parts = [{text:prompt}];
   if (blob){ const b64 = await new Promise((ok,ko)=>{const r=new FileReader();r.onload=()=>ok(String(r.result).split(',')[1]);r.onerror=ko;r.readAsDataURL(blob)}); parts.push({inline_data:{mime_type:'image/jpeg',data:b64}}); }
@@ -616,7 +642,8 @@ async function pickModel(signal){
     return list.sort((a,b)=>score(b)-score(a))[0] || null;
   } catch(e){ if (e?.name==='AbortError') throw e; return null; }
 }
-async function askAI(engine, prompt, blob, signal){
+async function askAI(engine, prompt, blob, signal, task, extra){
+  if (engine==='servidor') return proxy(task, extra||{}, blob, signal);
   let text;
   if (engine==='gemini') text = await gemini(prompt, blob, signal);
   else { const s = await getSample(); const r = await s(prompt, {signal, modelTier: blob?'default':'quick', ...(blob?{images:[blob]}:{})}); text = r.text; }
@@ -626,6 +653,12 @@ async function askAI(engine, prompt, blob, signal){
 }
 const aiError = (e, eng) => {
   const g = e?.msg ? ` Mensaje de Google: “${e.msg}”` : '';
+  if (eng==='servidor'){
+    return e?.code==='blocked' ? 'No se pudo conectar con la IA de temasbalance. Revisa tu conexión a internet e intenta de nuevo.'
+      : e?.code==='limite' ? (e.msg || 'Llegaste al límite de consultas de IA por hoy.')
+      : e?.code==='rate_limited' ? (e.msg || 'La IA está saturada en este momento. Intenta más tarde.')
+      : 'La IA de temasbalance no pudo responder'+(e?.status?' (error '+e.status+')':'')+'.'+(e?.msg?' '+e.msg:'');
+  }
   return e?.code==='blocked' ? (inClaude ? 'No se pudo conectar con Gemini. Dentro de claude.ai el navegador bloquea servicios externos: Gemini funciona cuando instalas temasbalance como app propia. Aquí usa Claude o modo Automático.' : 'No se pudo conectar con Gemini. Revisa tu conexión a internet e intenta de nuevo.')
   : e?.code==='badkey' ? 'Google no aceptó la clave. Copia de nuevo la clave con el botón “Copiar clave” de AI Studio y pégala completa.'+g
   : e?.code==='disabled' ? 'La API de Gemini no está activada en el proyecto de esa clave. Crea la clave desde aistudio.google.com/apikey eligiendo “Crear proyecto nuevo”.'+g
@@ -653,7 +686,7 @@ async function aiCat(type, note, signal){
 Concepto escrito por el usuario: ${JSON.stringify(note)}
 Elige exactamente una categoría de esta lista: ${JSON.stringify(list)}.
 Responde únicamente con JSON: {"categoria":"<una de la lista>"}`;
-  const j = await askAI(eng, prompt, null, signal);
+  const j = await askAI(eng, prompt, null, signal, 'categoria', {concepto:note, tipo:type, categorias:list});
   const c = j && list.find(x=>norm(x)===norm(j.categoria));
   return c ? {cat:c, src:'Clasificado por '+engName(eng)} : null;
 }
@@ -786,7 +819,7 @@ $('#cam').addEventListener('change', async e=>{
   draft = {img:pic.thumb};
   const eng = await engineFor(true);
   if (!eng){
-    scanMsg(`<div class="rc"><img src="${pic.thumb}" alt="Foto del ticket"><div><p style="margin:0">La lectura automática no está disponible.</p><p class="note">${AI.engine==='off'?'La IA está apagada en Ajustes.':inClaude?'Activa Claude o agrega tu clave de Gemini en Ajustes.':'Agrega tu clave gratuita de Gemini en Ajustes → Inteligencia artificial.'} Mientras, captura el total a mano.</p></div></div><button class="btn" id="s-manual">Capturar a mano</button>`);
+    scanMsg(`<div class="rc"><img src="${pic.thumb}" alt="Foto del ticket"><div><p style="margin:0">La lectura automática no está disponible.</p><p class="note">${AI.engine==='off'?'La IA está apagada en Ajustes.':inClaude?'Activa Claude o agrega tu clave de Gemini en Ajustes.':(AI.engine==='gemini' ? 'Agrega tu clave de Gemini en Ajustes → Inteligencia artificial.' : 'Elige “Incluida” en Ajustes → Inteligencia artificial.')} Mientras, captura el total a mano.</p></div></div><button class="btn" id="s-manual">Capturar a mano</button>`);
     return;
   }
   scanMsg(`<div class="rc"><img src="${pic.thumb}" alt="Foto del ticket"><div><p style="margin:0;display:flex;align-items:center"><span class="spin lg"></span>Leyendo tu ticket…</p><p class="note">${engName(eng)} busca comercio, fecha y total.</p></div></div>`);
@@ -801,7 +834,7 @@ $('#cam').addEventListener('change', async e=>{
 - legible: false si la imagen no es un ticket o no se puede leer el total.
 Responde únicamente con JSON: {"comercio":"","fecha":null,"total":0,"categoria":"","articulos":[],"legible":true}`;
   try {
-    const j = await askAI(eng, prompt, pic.blob, scanCtl.signal);
+    const j = await askAI(eng, prompt, pic.blob, scanCtl.signal, 'ticket', {categorias:cats});
     if (!j || j.legible===false || !(+j.total>0)) throw {code:'unreadable'};
     const cat = cats.find(c=>norm(c)===norm(j.categoria)) || quickCat('exp', j.comercio)?.cat || 'Otro';
     const date = /^\d{4}-\d{2}-\d{2}$/.test(j.fecha||'') && j.fecha<=today() ? j.fecha : today();
@@ -864,10 +897,13 @@ $('#gkey').addEventListener('input', e=>{ AI.key=e.target.value; lsSet('tb.ai',A
 $('#gmodel').addEventListener('input', e=>{ AI.model=e.target.value; lsSet('tb.ai',AI); });
 $('#gtest').addEventListener('click', async ()=>{
   const st = $('#aiStatus');
-  if (!AI.key.trim()){ st.textContent = 'Primero pega tu clave de API de Gemini.'; st.className='status neg'; return; }
+  const eng = AI.engine==='gemini' ? 'gemini' : (!inClaude && PROXY_URL ? 'servidor' : null);
+  if (!eng){ st.textContent = AI.engine==='gemini' ? '' : 'La IA incluida todavía no está configurada en esta versión.'; st.className='status neg'; }
+  if (eng==='gemini' && !AI.key.trim()){ st.textContent = 'Primero pega tu clave de API de Gemini.'; st.className='status neg'; return; }
+  if (!eng) return;
   st.innerHTML = '<span class="spin"></span> Probando…'; st.className='status';
-  try { const j = await askAI('gemini','Responde únicamente con JSON: {"ok":true}'); st.textContent = j?.ok ? 'Conectado con Gemini.' : 'Gemini respondió, pero de forma inesperada.'; st.className = 'status '+(j?.ok?'pos':''); }
-  catch(e){ st.textContent = aiError(e,'gemini'); st.className='status neg'; }
+  try { const j = await askAI(eng,'Responde únicamente con JSON: {"ok":true}', null, undefined, 'ping', {}); st.textContent = j?.ok ? (eng==='servidor' ? 'La IA de temasbalance funciona.' : 'Conectado con Gemini.') : 'La IA respondió, pero de forma inesperada.'; st.className = 'status '+(j?.ok?'pos':''); }
+  catch(e){ st.textContent = aiError(e,eng); st.className='status neg'; }
 });
 $('#csv').addEventListener('click', async ()=>{
   const q = v => '"'+String(v??'').replace(/"/g,'""')+'"';
